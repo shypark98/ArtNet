@@ -107,7 +107,7 @@ bool ArtNetGen::isAscend_;
 bool ArtNetGen::verbose_;
 bool ArtNetGen::localConnect_;
 bool ArtNetGen::insertFlop_;
-int ArtNetGen::sigmaTFactor_;
+float ArtNetGen::sigmaTFactor_;
 int ArtNetGen::minSeqBlocks_;
 int ArtNetGen::localCutOff_;
 int ArtNetGen::minInputs_;
@@ -125,8 +125,8 @@ Librarycell* ArtNetGen::flopCell_ = nullptr;
 DelayDist ArtNetGen::delay_;
 string ArtNetGen::netlistFile_;
 string ArtNetGen::clockName_;
-bool ArtNetGen::isClock_;
-bool ArtNetGen::isReset_;
+bool ArtNetGen::isClock_ = true;
+bool ArtNetGen::isReset_ = true;
 bool ArtNetGen::netlistFlag_ = true;
 bool ArtNetGen::printForrest_ = false;
 bool ArtNetGen::printNetlistInfo_;
@@ -161,6 +161,14 @@ void ArtNetGen::init(odb::dbDatabase* db, sta::dbSta* sta, utl::Logger* logger)
 
 void ArtNetGen::clear()
 {
+  delete circuit_;
+  circuit_ = nullptr;
+  cellLists_.clear();
+  delete flopCell_;
+  flopCell_ = nullptr;
+  treeData_.clear();
+  moduleCounter_ = 0;
+
   db_ = nullptr;
   sta_ = nullptr;
   dbNetwork_ = nullptr;
@@ -226,7 +234,7 @@ void ArtNetGen::run()
   delay_.setMacroMinPath(macroMinPathLen_);
 
   cout << "[Info] Start generating " << circuit_->getName() << endl;
-  circuit_->Generate();
+  delete circuit_->Generate();
   cout << "[Info] Program finished" << endl;
 }
 

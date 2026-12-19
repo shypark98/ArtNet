@@ -278,7 +278,7 @@ class ArtNetGen
   void setIsAscend(bool isAscend) { isAscend_ = isAscend; }
   void setLocalConnect(bool localConnect) { localConnect_ = localConnect; }
   void setInsertFlop(bool insertFlop) { insertFlop_ = insertFlop; }
-  void setSigmaTFactor(int sigmaTFactor) { sigmaTFactor_ = sigmaTFactor; }
+  void setSigmaTFactor(float sigmaTFactor) { sigmaTFactor_ = sigmaTFactor; }
   void setMinSeqBlocks(int minSeqBlocks) { minSeqBlocks_ = minSeqBlocks; }
   void setLocalCutOff(int localCutOff) { localCutOff_ = localCutOff; }
   void setMinInputs(int minInputs) { minInputs_ = minInputs; }
@@ -307,7 +307,7 @@ class ArtNetGen
   bool getLocalConnect() const { return localConnect_; }
   bool getInsertFlop() const { return insertFlop_; }
   int getLocalCutOff() const { return localCutOff_; }
-  int getSigmaTFactor() const { return sigmaTFactor_; }
+  float getSigmaTFactor() const { return sigmaTFactor_; }
   int getMinSeqBlocks() const { return minSeqBlocks_; }
   int getMinInputs() const { return minInputs_; }
   int getMinOutputs() const { return minOutputs_; }
@@ -334,7 +334,7 @@ class ArtNetGen
   static bool localConnect_;  // connect local nets, which means nets within the
                               // same module
   static bool insertFlop_;    // allow flop insertion
-  static int sigmaTFactor_;   // sigmaT factor
+  static float sigmaTFactor_;   // sigmaT factor
   static int minSeqBlocks_;   // minimum number of sequential blocks
   static int localCutOff_;    // minimum module size (on logarithmic scale) to
                               // allow local connection
