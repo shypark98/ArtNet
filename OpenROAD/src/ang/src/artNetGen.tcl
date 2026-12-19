@@ -285,7 +285,7 @@ sta::define_cmd_args "artnetgen_set_parameters" {
     [-insertFlop] \
     [-sigmaTFactor] \
     [-minSeqBlocks] \
-    [-localCutoff] \
+    [-localCutOff] \
     [-minInputs] \
     [-minOutputs] \
     [-minPathLen] \
@@ -537,10 +537,11 @@ proc artnetgen_init { args } {
         artnetgen_set_netlist_cmd $file_name
     }
     
+    set skip_netlist false
     if { [info exists keys(-dont_print_netlist)] } {
-        set flag $keys(-dont_print_netlist)
-        artnetgen_set_netlist_flag_cmd $flag
+        set skip_netlist $keys(-dont_print_netlist)
     }
+    artnetgen_set_netlist_flag_cmd [expr {!$skip_netlist}]
 
     if { [info exists keys(-clock_name)] } {
         set clock_name $keys(-clock_name)
@@ -549,13 +550,13 @@ proc artnetgen_init { args } {
     
     if { [info exists keys(-is_clock)] } {
         set is_clock $keys(-is_clock)
-        artnetgen_set_is_clock_cmd $is_clock
     }
+    artnetgen_set_isClock_cmd $is_clock
         
     if { [info exists keys(-is_reset)] } {
         set is_reset $keys(-is_reset)
-        artnetgen_set_is_reset_cmd $is_reset
     }
+    artnetgen_set_isReset_cmd $is_reset
 
     if { [info exists keys(-print_netlist_info)] } {
         set print_netlist_info $keys(-print_netlist_info)
@@ -598,7 +599,15 @@ proc artnetgen_check_floating { } {
 }
 
 proc artnetgen_print_masters { } {
-    artnetgen_print_masters_cmd
+    set masters {}
+    foreach lib [[ord::get_db] getLibs] {
+        foreach master [$lib getMasters] {
+            lappend masters [$master getName]
+        }
+    }
+    foreach name [lsort -unique $masters] {
+        puts $name
+    }
 }
 
 

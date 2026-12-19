@@ -33,6 +33,11 @@
 //
 ///////////////////////////////////////////////////////////////////////////////
 
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <memory>
+
 #include "ang/artNetGen.h"
 #include "cell.h"
 #include "circuit.h"
@@ -231,10 +236,11 @@ void ArtNetGen::createSpec(const char* topModule,
                            const char* specFile)
 {
   cout << "Creating spec file: " << specFile << endl;
+  std::srand(seed);
 
   dbDatabase* db = ord::OpenRoad::openRoad()->getDb();
   int numStds = numInsts - numMacros;
-  typedef pair<int, float> IntFloatPair;
+  typedef pair<int, double> IntFloatPair;
   unordered_map<string, IntFloatPair> onlyUseMasters;
   unordered_map<string, IntFloatPair> onlyUseMacros;
 
@@ -260,24 +266,49 @@ void ArtNetGen::createSpec(const char* topModule,
 
       string line;
       string masterName;
-      int count;
-      float ratio;
-      int totCount = 0;
-      float totRatio = 0;
+      double ratio;
+      double totalRatio = 0;
       while (getline(inFile, line)) {
         stringstream ss(line);
-        ss >> masterName >> ratio;
+        if (!(ss >> masterName)) {
+          continue;
+        }
+        if (!(ss >> ratio) || !std::isfinite(ratio) || ratio < 0
+            || onlyUseMasters.count(masterName)) {
+          std::cerr << "Error: invalid cell ratio for " << masterName << endl;
+          std::exit(EXIT_FAILURE);
+        }
         dbMaster* master = db->findMaster(masterName.c_str());
         if (!master) {
           cout << "Error: master " << masterName << " not found" << endl;
           exit(0);
         }
 
-        int cellCnt = int(numStds * ratio);
-        onlyUseMasters[masterName].first = cellCnt;
         onlyUseMasters[masterName].second = ratio;
-        totCount += count;
-        totRatio += ratio;
+        totalRatio += ratio;
+      }
+      if (!(totalRatio > 0) || !std::isfinite(totalRatio) || numStds < 0) {
+        std::cerr << "Error: invalid total cell ratio or cell count" << endl;
+        std::exit(EXIT_FAILURE);
+      }
+
+      // Assign leftover cells to the largest remainders, breaking ties by name.
+      vector<pair<double, string>> remainders;
+      int remaining = numStds;
+      for (auto& [name, countRatio] : onlyUseMasters) {
+        countRatio.second /= totalRatio;
+        const double exact = numStds * countRatio.second;
+        countRatio.first = static_cast<int>(exact);
+        remaining -= countRatio.first;
+        remainders.emplace_back(-(exact - countRatio.first), name);
+      }
+      std::sort(remainders.begin(), remainders.end());
+      if (remaining < 0 || static_cast<size_t>(remaining) > remainders.size()) {
+        std::cerr << "Error: cannot allocate cell counts" << endl;
+        std::exit(EXIT_FAILURE);
+      }
+      for (int i = 0; i < remaining; ++i) {
+        ++onlyUseMasters.at(remainders[i].second).first;
       }
     }
 
@@ -368,7 +399,11 @@ void ArtNetGen::createSpec(const char* topModule,
       keys.push_back(pair.first);
     }
 
-    std::mt19937 rng(static_cast<unsigned int>(std::time(nullptr)));
+    if (numMacros > 0 && keys.empty()) {
+      std::cerr << "Error: no macro masters are loaded" << endl;
+      std::exit(EXIT_FAILURE);
+    }
+    std::mt19937 rng(static_cast<unsigned int>(seed));
     std::uniform_int_distribution<size_t> dist(0, keys.size() - 1);
     for (int i = 0; i < numMacros; ++i) {
       const std::string& random_key = keys[dist(rng)];
@@ -401,7 +436,7 @@ void ArtNetGen::createSpec(const char* topModule,
           continue;
 
         for (int i = 0; i < requiredCount; ++i) {
-          int randomIndex = ang::randomIntInRange(0, masters.size() - 1);
+          int randomIndex = ang::randomIntInRange(0, masters.size());
           string selectedMaster = masters[randomIndex];
           onlyUseMasters[selectedMaster].first++;
         }
@@ -414,7 +449,7 @@ void ArtNetGen::createSpec(const char* topModule,
             continue;
 
           for (int i = 0; i < numSeq; ++i) {
-            int randomIndex = ang::randomIntInRange(0, masters.size() - 1);
+            int randomIndex = ang::randomIntInRange(0, masters.size());
             string selectedMaster = masters[randomIndex];
             onlyUseMasters[selectedMaster].first++;
           }
@@ -485,6 +520,7 @@ void ArtNetGen::readSpec()
 
   vector<DistUnit> fo_dist;
   vector<DistUnit> depth_dist;
+  std::unique_ptr<Librarycell> selectedFlop;
 
   while (getline(ifs, line)) {
     stringstream ss(line);
@@ -515,17 +551,20 @@ void ArtNetGen::readSpec()
           ss >> masterName;
           int numInputs = 0;
           int numOutputs = 0;
-          bool isSequential;
           dbMaster* master = db_->findMaster(masterName.c_str());
-          auto sta_cell = dbNetwork_->dbToSta(master);
-          LibertyCell* lib_cell = dbNetwork_->libertyCell(sta_cell);
           if (!master) {
-            cout << "Error: master " << masterName << " not found" << endl;
-            exit(0);
-          } else {
-            getNumInOutPins(master, numInputs, numOutputs);
-            isSequential = lib_cell->hasSequentials();
+            std::cerr << "Error: master " << masterName << " not found" << endl;
+            std::exit(EXIT_FAILURE);
           }
+          auto sta_cell = dbNetwork_->dbToSta(master);
+          LibertyCell* lib_cell
+              = sta_cell ? dbNetwork_->libertyCell(sta_cell) : nullptr;
+          if (!lib_cell) {
+            std::cerr << "Error: no Liberty cell for " << masterName << endl;
+            std::exit(EXIT_FAILURE);
+          }
+          getNumInOutPins(master, numInputs, numOutputs);
+          bool isSequential = lib_cell->hasSequentials();
 
           // added later
           if (master->isBlock()) {
@@ -547,32 +586,15 @@ void ArtNetGen::readSpec()
           cellLists_[cur_libraryName].cells.push_back(cell);
 
           if (flop_.empty() && isSequential
-              && (numInputs == 1 && numOutputs == 1)) {
-            flopCell_ = new Librarycell(master->getName(),
-                                        numInputs,
-                                        numOutputs,
-                                        isSequential,
-                                        1,
-                                        1.0,
-                                        master,
-                                        lib_cell);
-          } else {
-            if (!flop_.empty()) {
-              dbMaster* masterFlop = db_->findMaster(flop_.c_str());
-              auto sta_cell = dbNetwork_->dbToSta(masterFlop);
-              LibertyCell* lib_cell = dbNetwork_->libertyCell(sta_cell);
-              int numFlopInputs = 0;
-              int numFlopOutputs = 0;
-              getNumInOutPins(masterFlop, numFlopInputs, numFlopOutputs);
-              flopCell_ = new Librarycell(masterFlop->getName(),
-                                          numFlopInputs,
-                                          numFlopOutputs,
-                                          1,
-                                          1,
-                                          1.0,
-                                          masterFlop,
-                                          lib_cell);
-            }
+              && numInputs == 1 && numOutputs == 1) {
+            selectedFlop = std::make_unique<Librarycell>(master->getName(),
+                                                        numInputs,
+                                                        numOutputs,
+                                                        isSequential,
+                                                        1,
+                                                        1.0,
+                                                        master,
+                                                        lib_cell);
           }
 
         } else {
@@ -765,6 +787,27 @@ void ArtNetGen::readSpec()
       exit(0);
     }
   }  // while getline ifs
+
+  if (!flop_.empty()) {
+    dbMaster* masterFlop = db_->findMaster(flop_.c_str());
+    auto sta_cell = dbNetwork_->dbToSta(masterFlop);
+    LibertyCell* lib_cell = dbNetwork_->libertyCell(sta_cell);
+    int numFlopInputs = 0;
+    int numFlopOutputs = 0;
+    getNumInOutPins(masterFlop, numFlopInputs, numFlopOutputs);
+    selectedFlop = std::make_unique<Librarycell>(masterFlop->getName(),
+                                                numFlopInputs,
+                                                numFlopOutputs,
+                                                1,
+                                                1,
+                                                1.0,
+                                                masterFlop,
+                                                lib_cell);
+  }
+  if (selectedFlop) {
+    delete flopCell_;
+    flopCell_ = selectedFlop.release();
+  }
 }  // readSpec
 
 void ArtNetGen::writeSpec_v2(float mini_brain, const char* fileName)

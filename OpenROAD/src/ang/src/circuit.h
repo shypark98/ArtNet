@@ -449,6 +449,8 @@ struct Cluster::OutputNet : public Cluster::Net
 class Block::TreeNode
 {
  public:
+  virtual ~TreeNode() = default;
+
   virtual int getArea() = 0;
   virtual int getNumBlocks() = 0;
   virtual int getNumInputs() = 0;

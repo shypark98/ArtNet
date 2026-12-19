@@ -33,6 +33,7 @@
 //
 ///////////////////////////////////////////////////////////////////////////////
 
+#include <cstdlib>
 #include <ctime>
 #include <deque>
 #include <limits>
@@ -80,17 +81,20 @@ int CounterMap::operator[](void* ptr)
 
 Cluster::~Cluster()
 {
-  for (auto it = instances_.begin(); it != instances_.end(); ++it)
-    delete *it;
-
-  for (auto it = inNets_.begin(); it != inNets_.end(); ++it)
-    delete *it;
-
-  for (auto it = outNets_.begin(); it != outNets_.end(); ++it)
-    delete *it;
-
-  for (auto it = internalNets_.begin(); it != internalNets_.end(); ++it)
-    delete *it;
+  // Some live nets are tracked only by cell pins, not by the port and
+  // internal-net lists. Collect both views before disposing of the graph.
+  std::unordered_set<Net*> ownedNets;
+  ownedNets.insert(inNets_.begin(), inNets_.end());
+  ownedNets.insert(outNets_.begin(), outNets_.end());
+  ownedNets.insert(internalNets_.begin(), internalNets_.end());
+  for (Instance* instance : instances_) {
+    ownedNets.insert(instance->inNets_.begin(), instance->inNets_.end());
+    ownedNets.insert(instance->outNets_.begin(), instance->outNets_.end());
+    delete instance;
+  }
+  for (Net* net : ownedNets) {
+    delete net;
+  }
 }
 
 Cluster::Cluster(Librarycell* cell) : numBlocks_(1)
@@ -308,7 +312,7 @@ Cluster::Cluster(Cluster* clustA, Cluster* clustB, Block* block)
     AtoB = (oait != clustA->outNets_.end() && ibit != clustB->inNets_.end());
     BtoA = (obit != clustB->outNets_.end() && iait != clustA->inNets_.end());
 
-    bool isA;
+    bool isA = false;
 
     if (AtoB && BtoA) {
       bool condA = ((*oait)->maxLen_ <= (*ibit)->maxPath_);
@@ -1841,15 +1845,47 @@ void Cluster::writeVerilog(Block* block)
 
   resetName = "rst";
 
-  ofstream verilog(fileName);
-
-  if (ArtNetGen::printNetlistInfo_) {
-    writeNetlistInfo(verilog, block, "#");
+  const bool withClock = ArtNetGen::isClock_;
+  const bool withReset = ArtNetGen::isReset_;
+  if (!withClock || !withReset) {
+    std::unordered_set<dbMaster*> checked;
+    for (Instance* instance : instances_) {
+      auto* cell = instance->cell_;
+      if (cell->isMacro && !withClock) {
+        std::cerr << "Error: -is_clock 0 would disconnect " << cell->getName()
+                  << endl;
+        std::exit(EXIT_FAILURE);
+      }
+      auto* libCell = cell->getLibCell();
+      if (!libCell || !libCell->hasSequentials()
+          || !checked.insert(cell->getDbMaster()).second) {
+        continue;
+      }
+      if (!withClock) {
+        std::cerr << "Error: -is_clock 0 would disconnect " << cell->getName()
+                  << endl;
+        std::exit(EXIT_FAILURE);
+      }
+      if (!withReset && !cell->isMacro) {
+        vector<string> pins;
+        ang::getMTermNames(cell->getDbMaster(), "in", "reset", pins);
+        if (std::find(pins.begin(), pins.end(), "RESET") != pins.end()) {
+          std::cerr << "Error: -is_reset 0 would disconnect " << cell->getName()
+                    << "/RESET" << endl;
+          std::exit(EXIT_FAILURE);
+        }
+      }
+    }
   }
 
+  ofstream verilog(fileName);
   if (!verilog.is_open()) {
-    cout << "Error: cannot open file" << endl;
-    exit(0);
+    std::cerr << "Error: cannot open Verilog output " << fileName << endl;
+    std::exit(EXIT_FAILURE);
+  }
+
+  if (ArtNetGen::printNetlistInfo_) {
+    writeNetlistInfo(verilog, block, "//");
   }
 
   CounterMap countNet;
@@ -1863,28 +1899,24 @@ void Cluster::writeVerilog(Block* block)
   std::unordered_map<odb::dbMaster*, vector<string>> masterOutPins;
 
   verilog << "module " << block->getBlockName() << " (";
-
-  // PI
-  if (!inNets_.empty()) {
-    for (auto it = inNets_.begin(); it != inNets_.end(); ++it) {
-      verilog << "net_" << countNet[*it] << ", " << endl;
-    }
+  auto portsLeft = inNets_.size() + outNets_.size() + withClock + withReset;
+  const auto writePort = [&](const string& port) {
+    verilog << port << (--portsLeft ? ", \n" : ");\n");
+  };
+  if (portsLeft == 0) {
+    verilog << ");\n";
   }
-  // CLK
-  verilog << clockName << ", " << endl;
-  verilog << resetName << ", " << endl;
-
-  // PO
-  if (!outNets_.empty()) {
-    int i = 0;
-    for (auto it = outNets_.begin(); it != outNets_.end(); ++it) {
-      if (i == outNets_.size() - 1) {
-        verilog << "net_" << countNet[*it] << ");" << endl;
-      } else {
-        verilog << "net_" << countNet[*it] << ", " << endl;
-      }
-      i++;
-    }
+  for (Net* input : inNets_) {
+    writePort("net_" + std::to_string(countNet[input]));
+  }
+  if (withClock) {
+    writePort(clockName);
+  }
+  if (withReset) {
+    writePort(resetName);
+  }
+  for (Net* output : outNets_) {
+    writePort("net_" + std::to_string(countNet[output]));
   }
   verilog << endl;
   // PI
@@ -1895,8 +1927,12 @@ void Cluster::writeVerilog(Block* block)
   }
 
   // CLK
-  verilog << "input " << clockName << ";" << endl;
-  verilog << "input " << resetName << ";" << endl;
+  if (withClock) {
+    verilog << "input " << clockName << ";" << endl;
+  }
+  if (withReset) {
+    verilog << "input " << resetName << ";" << endl;
+  }
 
   verilog << endl;
 
@@ -2110,18 +2146,21 @@ void Cluster::writeVerilog(Block* block)
       }
 
       for (int o = 0; o < (*iit)->outNets_.size(); ++o) {
-        if (o == (*iit)->outNets_.size() - 1) {
-          verilog << "." << outPins[o] << "(net_"
-                  << countNet[(*iit)->outNets_[o]] << "));\n";
-        } else {
-          verilog << "." << outPins[o] << "(net_"
-                  << countNet[(*iit)->outNets_[o]] << "),\n";
+        verilog << "." << outPins[o] << "(";
+        if (OutputNet* net = (*iit)->outNets_[o]) {
+          verilog << "net_" << countNet[net];
         }
+        verilog << ((o == (*iit)->outNets_.size() - 1) ? "));\n" : "),\n");
       }
     }
   }
 
   verilog << "endmodule\n";
+  verilog.close();
+  if (!verilog) {
+    std::cerr << "Error: cannot write Verilog output " << fileName << endl;
+    std::exit(EXIT_FAILURE);
+  }
 }
 
 
